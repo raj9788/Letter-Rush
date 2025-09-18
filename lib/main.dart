@@ -4,7 +4,6 @@ import 'package:flame/components.dart';
 import 'package:flame/events.dart';
 import 'package:flame/game.dart';
 import 'package:flame/effects.dart';
-import 'package:flame/components.dart';
 import 'package:flame_forge2d/flame_forge2d.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -112,8 +111,9 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
   Future<void> onLoad() async {
     await super.onLoad();
 
-    // The camera is essential for separating the UI from the game world.
-    camera.viewport.add(CameraComponent(world: world));
+    // --- FIX: Align the camera to the top-left. ---
+    // This makes the world coordinates match the screen coordinates.
+    camera.viewfinder.anchor = Anchor.topLeft;
 
     // Initial game state setup
     _score = 0;
@@ -178,7 +178,7 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
       priority: 20,
     );
 
-    // Add UI components to the camera's viewport, not the world.
+    // Add UI components to the camera's viewport so they are not affected by camera movement.
     camera.viewport.add(targetLetterDisplay);
     camera.viewport.add(scoreDisplay);
     camera.viewport.add(livesDisplay);
@@ -337,8 +337,7 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
       ),
     );
 
-    // 2. Flash the lives display
-    // Flash the lives display between white and red
+    // 2. Shake the lives display
     livesDisplay.add(
       SequenceEffect([
         MoveEffect.by(Vector2(-2, 0), EffectController(duration: 0.05)),
