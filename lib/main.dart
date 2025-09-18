@@ -16,7 +16,7 @@ void main() {
         backgroundColor: Colors.black87,
         body: Center(
           child: AspectRatio(
-            aspectRatio: 9 / 16,
+            aspectRatio: 9 / 16, // Typical phone portrait aspect ratio
             child: Container(
               margin: const EdgeInsets.all(20),
               decoration: BoxDecoration(
@@ -36,9 +36,10 @@ void main() {
 // --- Game Configuration ---
 class GameConfig {
   static const int initialLives = 3;
-  static const double initialFallingSpeed = 40.0; // m/s
-  static const double maxFallingSpeed = 8.0; // m/s
-  static const double speedIncreaseRate = 0.5; // m/s per increase interval
+  static const double initialFallingImpulse = 0.5; // Impulse for dynamic bodies
+  static const double maxFallingImpulse = 3.0;
+  static const double impulseIncreaseRate =
+      0.2; // Impulse per increase interval
 
   static const double initialPaddleWidth = 120.0; // pixels
   static const double minPaddleWidth = 80.0; // pixels
@@ -53,38 +54,49 @@ class GameConfig {
   static const double groundYPosition = 0.95; // % of screen height from top
 
   static const String alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  // Letter Spacing configuration
+  static const double letterSpawnMargin = 10.0; // Padding between letters
+  static const double letterOverlapThreshold =
+      5.0; // Max allowed overlap before considering blocked
 }
 
 // --- Main Game Class ---
 class PinballLetterGame extends Forge2DGame<Forge2DWorld>
-    with HasKeyboardHandlerComponents, HasCollisionDetection, DragCallbacks {
+    with
+        HasKeyboardHandlerComponents,
+        HasCollisionDetection,
+        DragCallbacks,
+        TapCallbacks {
   final Random _random = Random();
 
   // Game state variables
   String _targetLetter = 'A';
   int _score = 0;
   int _lives = GameConfig.initialLives;
-  double _currentFallingSpeed = GameConfig.initialFallingSpeed;
+  double _currentFallingImpulse = GameConfig.initialFallingImpulse;
   double _currentPaddleWidth = GameConfig.initialPaddleWidth;
   bool _gameOver = false;
-  bool _isGameOverVisible = false;
   bool _isGameStarted = false;
-  double _initialLetterScale = 5.0;
 
   // UI components
   late TextComponent targetLetterDisplay;
   late TextComponent scoreDisplay;
   late TextComponent livesDisplay;
   late TextComponent gameOverDisplay;
+  late TextComponent startScreenTargetLetter; // For the initial big letter
 
   // Game components
   late PaddleComponent _paddle;
-  late TimerComponent _itemSpawnTimer;
+  late LetterSpawner _letterSpawner;
   late TimerComponent _difficultyTimer;
   double _currentSpawnInterval = GameConfig.initialSpawnInterval;
 
   PinballLetterGame()
-    : super(zoom: 1.0, gravity: Vector2(0, 9.8)); // Standard gravity
+    : super(
+        zoom: 1.0,
+        gravity: Vector2(0, 9.8), // Standard gravity for realistic falling
+      );
 
   @override
   Future<void> onLoad() async {
@@ -94,38 +106,28 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
     _targetLetter = _generateRandomLetter();
     _score = 0;
     _lives = GameConfig.initialLives;
-    _currentFallingSpeed = GameConfig.initialFallingSpeed;
+    _currentFallingImpulse = GameConfig.initialFallingImpulse;
     _currentPaddleWidth = GameConfig.initialPaddleWidth;
     _gameOver = false;
-    _isGameOverVisible = false;
     _isGameStarted = false;
+    _currentSpawnInterval = GameConfig.initialSpawnInterval;
 
-    // Add large center target letter for initial display
-    add(
-      TextComponent(
-        text: _targetLetter,
-        position: Vector2(size.x / 2, size.y / 2),
-        anchor: Anchor.center,
-        scale: Vector2.all(_initialLetterScale),
-        textRenderer: TextPaint(
-          style: const TextStyle(
-            fontSize: 32,
-            color: Colors.white,
-            fontWeight: FontWeight.bold,
-          ),
+    // --- Start Screen Target Letter ---
+    startScreenTargetLetter = TextComponent(
+      text: _targetLetter,
+      position: Vector2(size.x / 2, size.y / 2),
+      anchor: Anchor.center,
+      scale: Vector2.all(4.0), // Big initial letter
+      textRenderer: TextPaint(
+        style: const TextStyle(
+          fontSize: 32, // Base font size
+          color: Colors.white,
+          fontWeight: FontWeight.bold,
         ),
-      )..add(
-        MoveEffect.by(
-            Vector2(0, -100),
-            EffectController(duration: 1.0, curve: Curves.easeOut),
-          )
-          ..onComplete = () {
-            _isGameStarted = true;
-            _itemSpawnTimer.timer.start();
-            _difficultyTimer.timer.start();
-          },
       ),
+      priority: 20, // Render above almost everything
     );
+    add(startScreenTargetLetter);
 
     // --- Add UI Components (HUD) ---
     targetLetterDisplay = TextComponent(
@@ -137,26 +139,28 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
     );
     scoreDisplay = TextComponent(
       text: 'Score: $_score',
-      position: Vector2(size.x / 2 - 50, 10),
+      position: Vector2(size.x / 2, 10),
+      anchor: Anchor.topCenter,
       textRenderer: TextPaint(
         style: const TextStyle(fontSize: 24, color: Colors.blue),
       ),
     );
     livesDisplay = TextComponent(
       text: 'Lives: $_lives',
-      position: Vector2(size.x - 120, 10),
+      position: Vector2(size.x - 10, 10),
+      anchor: Anchor.topRight,
       textRenderer: TextPaint(
         style: const TextStyle(fontSize: 24, color: Colors.red),
       ),
     );
     gameOverDisplay = TextComponent(
-      text: 'GAME OVER! Tap to Restart',
+      text: 'GAME OVER!\nTap to Restart',
       position: Vector2(size.x / 2, size.y / 2),
       anchor: Anchor.center,
       textRenderer: TextPaint(
         style: const TextStyle(
           fontSize: 36,
-          color: Colors.transparent,
+          color: Colors.transparent, // Hidden initially
           fontWeight: FontWeight.bold,
         ),
       ),
@@ -179,14 +183,14 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
     // Ground (detects missed items)
     add(Ground(yPos: size.y * GameConfig.groundYPosition));
 
-    // Item Spawner
-    _itemSpawnTimer = TimerComponent(
-      period: _currentSpawnInterval,
-      repeat: true,
-      onTick: _spawnLetter,
-      autoStart: false,
+    // Letter Spawner (handles spawning logic and collision avoidance)
+    _letterSpawner = LetterSpawner(
+      spawnInterval: _currentSpawnInterval,
+      gameRef: this, // Pass game reference
+      gameWidth: size.x,
+      letterSize: LetterComponent.defaultSize, // Pass default letter size
     );
-    add(_itemSpawnTimer);
+    add(_letterSpawner);
 
     // Difficulty Timer
     _difficultyTimer = TimerComponent(
@@ -196,6 +200,32 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
       autoStart: false,
     );
     add(_difficultyTimer);
+
+    // Animate initial target letter, then start the game
+    startScreenTargetLetter.add(
+      SequenceEffect(
+        [
+          ScaleEffect.to(
+            Vector2.all(1.0), // Shrink to normal size
+            EffectController(duration: 0.5, curve: Curves.easeOut),
+          ),
+          MoveEffect.to(
+            targetLetterDisplay.position +
+                Vector2(
+                  targetLetterDisplay.size.x / 2,
+                  targetLetterDisplay.size.y / 2,
+                ), // Move to HUD position
+            EffectController(duration: 0.8, curve: Curves.easeInQuad),
+          ),
+          RemoveEffect(), // Remove the big component
+        ],
+        onComplete: () {
+          _isGameStarted = true;
+          _letterSpawner.start(); // Start spawning letters
+          _difficultyTimer.timer.start(); // Start increasing difficulty
+        },
+      ),
+    );
   }
 
   @override
@@ -208,21 +238,11 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
     // Update HUD text
     scoreDisplay.text = 'Score: $_score';
     livesDisplay.text = 'Lives: $_lives';
-
-    // Update game over display visibility
-    if (_isGameOverVisible != _gameOver) {
-      _isGameOverVisible = _gameOver;
-      gameOverDisplay.textRenderer = TextPaint(
-        style: TextStyle(
-          fontSize: 36,
-          color: _isGameOverVisible ? Colors.red : Colors.transparent,
-          fontWeight: FontWeight.bold,
-        ),
-      );
-    }
   }
 
-  void onTapDown(TapDownEvent info) {
+  @override
+  void onTapUp(TapUpEvent event) {
+    // Changed 'info' to 'event' for consistency
     if (_gameOver) {
       _restartGame();
     }
@@ -244,33 +264,13 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
     }
   }
 
-  void _spawnLetter() {
-    if (_gameOver) return;
-
-    final bool isTarget = _random.nextDouble() < 0.4; // 40% chance of target
-    final String content = _generateRandomContent(isTarget);
-
-    final LetterComponent letter = LetterComponent(
-      content: content,
-      isTarget: isTarget,
-      initialVelocityY: _currentFallingSpeed,
-    );
-
-    // Random X position at the top
-    final double letterSize = letter.size;
-    final double startX =
-        _random.nextDouble() * (size.x - letterSize) + letterSize / 2;
-    letter.startPosition = Vector2(startX, 0); // Store start position
-    add(letter);
-  }
-
   void _increaseDifficulty() {
     if (_gameOver) return;
 
-    // Increase falling speed
-    _currentFallingSpeed = min(
-      GameConfig.maxFallingSpeed,
-      _currentFallingSpeed + GameConfig.speedIncreaseRate,
+    // Increase falling impulse
+    _currentFallingImpulse = min(
+      GameConfig.maxFallingImpulse,
+      _currentFallingImpulse + GameConfig.impulseIncreaseRate,
     );
 
     // Shrink paddle length
@@ -286,26 +286,17 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
       _currentSpawnInterval - GameConfig.spawnIntervalDecreaseRate,
     );
 
-    // Create new timer with updated interval
-    _itemSpawnTimer.removeFromParent();
-    _itemSpawnTimer = TimerComponent(
-      period: _currentSpawnInterval,
-      repeat: true,
-      onTick: _spawnLetter,
-      autoStart: true,
-    );
-    add(_itemSpawnTimer);
-
-    print(
-      'Difficulty Increased! Speed: $_currentFallingSpeed, Paddle Width: $_currentPaddleWidth, Spawn Interval: $_currentSpawnInterval',
-    );
+    // Update the spawner's interval
+    _letterSpawner.updateSpawnInterval(_currentSpawnInterval);
   }
 
-  void _incrementScore(int amount) {
+  void incrementScore(int amount) {
+    // Renamed to public
     _score += amount;
   }
 
-  void _loseLife() {
+  void loseLife() {
+    // Renamed to public
     _lives--;
     if (_lives <= 0) {
       _endGame();
@@ -314,9 +305,10 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
 
   void _endGame() {
     _gameOver = true;
-    _itemSpawnTimer.timer.pause();
+    _letterSpawner.pause();
     _difficultyTimer.timer.pause();
-    _isGameOverVisible = true;
+
+    // Show game over message
     gameOverDisplay.textRenderer = TextPaint(
       style: const TextStyle(
         fontSize: 36,
@@ -326,38 +318,181 @@ class PinballLetterGame extends Forge2DGame<Forge2DWorld>
     );
 
     // Remove all letters
-    children.whereType<LetterComponent>().forEach(
-      (letter) => letter.removeFromParent(),
-    );
+    children.whereType<LetterComponent>().forEach((letter) {
+      letter.add(RemoveEffect());
+    });
   }
 
   void _restartGame() {
+    // Reset game state
     _gameOver = false;
     _score = 0;
     _lives = GameConfig.initialLives;
-    _currentFallingSpeed = GameConfig.initialFallingSpeed;
+    _currentFallingImpulse = GameConfig.initialFallingImpulse;
     _currentPaddleWidth = GameConfig.initialPaddleWidth;
     _currentSpawnInterval = GameConfig.initialSpawnInterval;
     _targetLetter = _generateRandomLetter(); // New target for new game
-    _isGameOverVisible = false;
 
+    // Reset UI
     targetLetterDisplay.text = 'Target: $_targetLetter';
     gameOverDisplay.textRenderer = TextPaint(
       style: const TextStyle(
         fontSize: 36,
-        color: Colors.transparent,
+        color: Colors.transparent, // Hide game over message
         fontWeight: FontWeight.bold,
       ),
     );
 
+    // Reset paddle
     _paddle.updateWidth(GameConfig.initialPaddleWidth); // Reset paddle width
     _paddle.body.setTransform(
       Vector2(size.x / 2, size.y * GameConfig.paddleYPosition),
       0,
     ); // Reset paddle position
 
-    _itemSpawnTimer.timer.start();
+    // Reset spawner and difficulty
+    _letterSpawner.updateSpawnInterval(_currentSpawnInterval);
+    _letterSpawner.start();
     _difficultyTimer.timer.start();
+
+    // Spawn a new target letter effect for the start of the new game
+    startScreenTargetLetter.text = _targetLetter;
+    startScreenTargetLetter.scale = Vector2.all(4.0);
+    startScreenTargetLetter.position = Vector2(size.x / 2, size.y / 2);
+    add(startScreenTargetLetter); // Re-add for the animation
+
+    startScreenTargetLetter.add(
+      SequenceEffect(
+        [
+          ScaleEffect.to(
+            Vector2.all(1.0),
+            EffectController(duration: 0.5, curve: Curves.easeOut),
+          ),
+          MoveEffect.to(
+            targetLetterDisplay.position +
+                Vector2(
+                  targetLetterDisplay.size.x / 2,
+                  targetLetterDisplay.size.y / 2,
+                ),
+            EffectController(duration: 0.8, curve: Curves.easeInQuad),
+          ),
+          RemoveEffect(),
+        ],
+        onComplete: () {
+          _isGameStarted = true;
+          _letterSpawner.start();
+          _difficultyTimer.timer.start();
+        },
+      ),
+    );
+  }
+}
+
+// --- Letter Spawner Component ---
+class LetterSpawner extends Component {
+  final PinballLetterGame gameRef; // Reference to the main game
+  final double gameWidth;
+  final double letterSize;
+  late TimerComponent _timer;
+
+  final List<double> _occupiedSlots =
+      []; // To keep track of occupied X positions
+
+  LetterSpawner({
+    required double spawnInterval,
+    required this.gameRef,
+    required this.gameWidth,
+    required this.letterSize,
+  }) {
+    _timer = TimerComponent(
+      period: spawnInterval,
+      repeat: true,
+      onTick: _attemptSpawn,
+      autoStart: false, // Started by game after intro
+    );
+  }
+
+  @override
+  Future<void> onLoad() async {
+    await super.onLoad();
+    add(_timer);
+  }
+
+  void updateSpawnInterval(double newInterval) {
+    _timer.timer.limit = newInterval;
+  }
+
+  void start() => _timer.timer.start();
+  void pause() => _timer.timer.pause();
+
+  void _attemptSpawn() {
+    if (gameRef._gameOver || !gameRef._isGameStarted) return;
+
+    // Calculate available horizontal slots
+    final double spawnAreaLeft =
+        LetterComponent.defaultSize / 2 + GameConfig.letterSpawnMargin;
+    final double spawnAreaRight =
+        gameWidth -
+        (LetterComponent.defaultSize / 2 + GameConfig.letterSpawnMargin);
+    final double effectiveSpawnWidth = spawnAreaRight - spawnAreaLeft;
+
+    final int maxSlots =
+        (effectiveSpawnWidth / (letterSize + GameConfig.letterSpawnMargin))
+            .floor();
+    if (maxSlots <= 0) return;
+
+    List<double> possibleXPositions = [];
+    for (int i = 0; i < maxSlots; i++) {
+      // Calculate center X for each slot
+      possibleXPositions.add(
+        spawnAreaLeft + i * (letterSize + GameConfig.letterSpawnMargin),
+      );
+    }
+
+    // Shuffle to pick random slot
+    possibleXPositions.shuffle(gameRef._random);
+
+    double? spawnX;
+    for (final x in possibleXPositions) {
+      bool isOccupied = false;
+      // Check if this slot overlaps with existing letters currently at the top
+      for (final occupiedX in _occupiedSlots) {
+        if ((x - occupiedX).abs() <
+            letterSize + GameConfig.letterOverlapThreshold) {
+          isOccupied = true;
+          break;
+        }
+      }
+      if (!isOccupied) {
+        spawnX = x;
+        break;
+      }
+    }
+
+    if (spawnX != null) {
+      final bool isTarget = gameRef._random.nextDouble() < 0.35;
+      final String content = gameRef._generateRandomContent(isTarget);
+      final LetterComponent newLetter = LetterComponent(
+        content: content,
+        isTarget: isTarget,
+        initialImpulseY: gameRef._currentFallingImpulse,
+      );
+      newLetter.startPosition = Vector2(
+        spawnX,
+        0,
+      ); // Assign the found X position
+      gameRef.add(newLetter); // Add to the main game
+
+      // Add to occupied slots, remove when letter leaves the top area
+      _occupiedSlots.add(spawnX);
+      newLetter.add(
+        TimerComponent(
+          period: 0.5, // Remove from occupied slots after a short time
+          onTick: () => _occupiedSlots.remove(spawnX),
+          removeOnFinish: true,
+        ),
+      );
+    }
   }
 }
 
@@ -370,7 +505,7 @@ class PaddleComponent extends BodyComponent<PinballLetterGame>
   final double height = 10.0;
   final double speed = 300.0; // Pixels per second movement
 
-  Vector2 _movementDirection = Vector2.zero();
+  final Vector2 _movementDirection = Vector2.zero();
 
   PaddleComponent({required this.initialWidth, required this.yPos})
     : currentWidth = initialWidth,
@@ -378,8 +513,14 @@ class PaddleComponent extends BodyComponent<PinballLetterGame>
 
   @override
   Body createBody() {
+    final worldHalfWidth =
+        (currentWidth / 2) /
+        game.camera.viewfinder.zoom; // Convert to world units
+    final worldHalfHeight =
+        (height / 2) / game.camera.viewfinder.zoom; // Convert to world units
+
     final shape = PolygonShape();
-    shape.setAsBox(currentWidth / 2, height / 2, Vector2.zero(), 0);
+    shape.setAsBox(worldHalfWidth, worldHalfHeight, Vector2.zero(), 0);
 
     final fixtureDef = FixtureDef(shape)
       ..isSensor = true; // Only detect collisions, no physics response
@@ -396,8 +537,11 @@ class PaddleComponent extends BodyComponent<PinballLetterGame>
     // Remove old fixture, create new with updated width
     body.destroyFixture(body.fixtures.first);
     currentWidth = newWidth;
+    final worldHalfWidth = (currentWidth / 2) / game.camera.viewfinder.zoom;
+    final worldHalfHeight = (height / 2) / game.camera.viewfinder.zoom;
+
     final shape = PolygonShape();
-    shape.setAsBox(currentWidth / 2, height / 2, Vector2.zero(), 0);
+    shape.setAsBox(worldHalfWidth, worldHalfHeight, Vector2.zero(), 0);
     final fixtureDef = FixtureDef(shape)
       ..isSensor = true; // Only detect collisions, no physics response
     body.createFixture(fixtureDef);
@@ -441,9 +585,8 @@ class PaddleComponent extends BodyComponent<PinballLetterGame>
 
   @override
   void render(Canvas canvas) {
-    // Draw the paddle directly (Forge2D debug draw can be enabled, but custom render is better)
     final rect = Rect.fromCenter(
-      center: Offset(0, 0), // Render relative to component's origin
+      center: Offset.zero, // Render relative to component's origin
       width: currentWidth,
       height: height,
     );
@@ -471,35 +614,34 @@ class LetterComponent extends BodyComponent<PinballLetterGame>
     with ContactCallbacks {
   final String content;
   final bool isTarget;
-  final double initialVelocityY; // To control initial falling speed
-  final double size = 40.0; // Square size for letters
-  late final Vector2 startPosition;
+  final double initialImpulseY;
+  static const double defaultSize = 40.0; // Square size for letters
+  final double size = defaultSize;
+  late Vector2 startPosition; // Will be set by the spawner
 
   LetterComponent({
     required this.content,
     required this.isTarget,
-    required this.initialVelocityY,
+    required this.initialImpulseY,
   }) : super(priority: 0); // Render below paddle
 
   @override
   Body createBody() {
+    final worldHalfSize =
+        (size / 2) / game.camera.viewfinder.zoom; // Convert to world units
+
     final shape = PolygonShape();
-    shape.setAsBox(size / 2, size / 2, Vector2.zero(), 0);
+    shape.setAsBox(worldHalfSize, worldHalfSize, Vector2.zero(), 0);
 
     final fixtureDef = FixtureDef(shape)
       ..density = 1.0
       ..friction = 0.0
-      ..restitution = 0.0; // No bounce
+      ..restitution = 0.1; // Small bounce for dynamic bodies
 
     final bodyDef = BodyDef()
       ..type = BodyType
-          .kinematic // Controlled movement, no physics
-      ..position =
-          Vector2.zero() // Will be set by game in spawnLetter
-      ..linearVelocity = Vector2(
-        0,
-        initialVelocityY,
-      ); // Constant downward velocity
+          .dynamic // Affected by physics (gravity)
+      ..position = Vector2.zero(); // Will be set by spawner after creation
 
     return world.createBody(bodyDef)..createFixture(fixtureDef);
   }
@@ -507,9 +649,9 @@ class LetterComponent extends BodyComponent<PinballLetterGame>
   @override
   Future<void> onLoad() async {
     await super.onLoad();
-    // Set initial position and velocity after body is created
+    // Set initial position and apply impulse after body is created
     body.setTransform(startPosition, 0);
-    body.linearVelocity = Vector2(0, initialVelocityY);
+    body.applyLinearImpulse(Vector2(0, initialImpulseY));
   }
 
   @override
@@ -517,8 +659,19 @@ class LetterComponent extends BodyComponent<PinballLetterGame>
     super.update(dt);
     // Check if letter has gone below the ground line
     if (body.position.y > game.size.y * GameConfig.groundYPosition + size / 2) {
-      game._loseLife();
-      removeFromParent();
+      // Only lose life if a TARGET letter is missed
+      if (isTarget) {
+        game.loseLife(); // Use the game's public method
+        add(
+          SequenceEffect([
+            OpacityEffect.to(0, EffectController(duration: 0.3)),
+            RemoveEffect(),
+          ]),
+        );
+      } else {
+        // Non-target letters falling past the ground do nothing
+        add(RemoveEffect());
+      }
     }
   }
 
@@ -558,15 +711,27 @@ class LetterComponent extends BodyComponent<PinballLetterGame>
     if (other is PaddleComponent) {
       // Collision with paddle
       if (isTarget) {
-        game._incrementScore(10);
-        // Play success sound/animation
-        print('Collected Target: $content!');
+        game.incrementScore(10); // Use the game's public method
+        // Collected target, vanish with success effect
+        add(
+          SequenceEffect([
+            ScaleEffect.to(
+              Vector2.all(0.0),
+              EffectController(duration: 0.2, curve: Curves.easeIn),
+            ),
+            RemoveEffect(),
+          ]),
+        );
       } else {
-        game._loseLife();
-        // Play penalty sound/animation
-        print('Collected Wrong: $content!');
+        game.loseLife(); // Use the game's public method
+        // Collected wrong, vanish with penalty effect
+        add(
+          SequenceEffect([
+            OpacityEffect.to(0, EffectController(duration: 0.3)),
+            RemoveEffect(),
+          ]),
+        );
       }
-      removeFromParent(); // Remove letter after interaction
     }
   }
 }
@@ -578,8 +743,15 @@ class Ground extends BodyComponent<PinballLetterGame> {
 
   @override
   Body createBody() {
+    // Create an edge that spans the entire game width at the specified yPos
+    // Convert game size to world units
+    final worldGameWidth = game.size.x / game.camera.viewfinder.zoom;
+
     final shape = EdgeShape()
-      ..set(Vector2(0, 0), Vector2(game.size.x, 0)); // A line across the bottom
+      ..set(
+        Vector2(0, 0),
+        Vector2(worldGameWidth, 0),
+      ); // A line across the bottom
 
     final fixtureDef = FixtureDef(shape)
       ..isSensor =
